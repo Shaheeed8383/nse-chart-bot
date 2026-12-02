@@ -1,0 +1,316 @@
+"""
+Chart engine: fetches NSE/BSE data from Yahoo Finance, finds support /
+resistance levels automatically, and renders a candlestick chart PNG.
+"""
+import io
+import time
+
+import matplotlib
+
+matplotlib.use("Agg")  # no screen needed (servers)
+import matplotlib.transforms as mtransforms
+import mplfinance as mpf
+import numpy as np
+import pandas as pd
+import yfinance as yf
+
+# ---------------------------------------------------------------- symbols
+INDEX_ALIASES = {
+    "NIFTY": "^NSEI",
+    "NIFTY50": "^NSEI",
+    "BANKNIFTY": "^NSEBANK",
+    "NIFTYBANK": "^NSEBANK",
+    "SENSEX": "^BSESN",
+    "FINNIFTY": "NIFTY_FIN_SERVICE.NS",
+    "MIDCPNIFTY": "NIFTY_MID_SELECT.NS",
+    "NIFTYIT": "^CNXIT",
+    "NIFTYAUTO": "^CNXAUTO",
+    "NIFTYPHARMA": "^CNXPHARMA",
+    "NIFTYMETAL": "^CNXMETAL",
+    "INDIAVIX": "^INDIAVIX",
+    "VIX": "^INDIAVIX",
+}
+
+
+class SymbolNotFound(Exception):
+    pass
+
+
+def normalize_symbol(text: str) -> str:
+    """'reliance' -> 'RELIANCE.NS', 'BSE:TCS' -> 'TCS.BO', 'nifty' -> '^NSEI'."""
+    s = text.strip().upper().lstrip("$#").replace(" ", "")
+    if s.startswith("NSE:"):
+        s = s[4:]
+    elif s.startswith("BSE:"):
+        return s[4:] + ".BO"
+    if s in INDEX_ALIASES:
+        return INDEX_ALIASES[s]
+    if s.startswith("^") or s.endswith(".NS") or s.endswith(".BO"):
+        return s
+    return s + ".NS"
+
+
+def display_name(symbol: str) -> str:
+    for k, v in INDEX_ALIASES.items():
+        if v == symbol:
+            return k
+    return symbol.replace(".NS", "").replace(".BO", " (BSE)")
+
+
+# ------------------------------------------------------------- timeframes
+# bars = how many candles to show (mobile, desktop)
+TIMEFRAMES = {
+    "5m": dict(interval="5m", period="5d", resample=None, bars=(70, 150)),
+    "10m": dict(interval="5m", period="1mo", resample="10min", bars=(70, 150)),
+    "15m": dict(interval="15m", period="1mo", resample=None, bars=(70, 150)),
+    "30m": dict(interval="30m", period="1mo", resample=None, bars=(70, 150)),
+    "1h": dict(interval="60m", period="3mo", resample=None, bars=(70, 150)),
+    "1d": dict(interval="1d", period="2y", resample=None, bars=(90, 180)),
+    "1w": dict(interval="1wk", period="10y", resample=None, bars=(80, 160)),
+}
+INTRADAY = {"5m", "10m", "15m", "30m", "1h"}
+
+TF_ALIASES = {
+    "5": "5m", "5m": "5m", "5min": "5m",
+    "10": "10m", "10m": "10m", "10min": "10m",
+    "15": "15m", "15m": "15m", "15min": "15m",
+    "30": "30m", "30m": "30m", "30min": "30m",
+    "60": "1h", "60m": "1h", "1h": "1h", "h": "1h", "hour": "1h", "1hr": "1h",
+    "1d": "1d", "d": "1d", "day": "1d", "daily": "1d", "1day": "1d",
+    "1w": "1w", "w": "1w", "week": "1w", "weekly": "1w", "1wk": "1w",
+}
+
+# --------------------------------------------------------------- fetching
+_cache: dict = {}
+CACHE_SECONDS = 60
+
+
+def fetch(symbol: str, tf: str) -> pd.DataFrame:
+    key = (symbol, tf)
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < CACHE_SECONDS:
+        return hit[1]
+
+    cfg = TIMEFRAMES[tf]
+    df = yf.Ticker(symbol).history(
+        period=cfg["period"], interval=cfg["interval"], auto_adjust=False
+    )
+    if df is None or df.empty:
+        raise SymbolNotFound(symbol)
+    df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
+
+    if cfg["resample"]:
+        # NSE opens 09:15, so shift 10-min buckets by 5 min (09:15, 09:25 ...)
+        df = (
+            df.resample(cfg["resample"], offset="5min")
+            .agg({"Open": "first", "High": "max", "Low": "min",
+                  "Close": "last", "Volume": "sum"})
+            .dropna()
+        )
+    if df.empty:
+        raise SymbolNotFound(symbol)
+
+    _cache[key] = (time.time(), df)
+    return df
+
+
+# ---------------------------------------------------- support / resistance
+def _atr(df: pd.DataFrame, n: int = 14) -> float:
+    prev = df["Close"].shift()
+    tr = pd.concat(
+        [df["High"] - df["Low"], (df["High"] - prev).abs(), (df["Low"] - prev).abs()],
+        axis=1,
+    ).max(axis=1)
+    v = tr.rolling(n).mean().iloc[-1]
+    if not np.isfinite(v) or v <= 0:
+        v = float(df["Close"].iloc[-1]) * 0.01
+    return float(v)
+
+
+def find_levels(df: pd.DataFrame, max_each: int = 3):
+    """
+    Swing-high / swing-low pivots, clustered into price zones.
+    A zone touched 2+ times counts as 'strong'. Returns the nearest strong
+    supports below and resistances above the last price.
+    """
+    highs, lows = df["High"].values, df["Low"].values
+    n = len(df)
+    w = max(2, n // 30)  # pivot half-width scales with number of candles
+    pivots = []
+    for i in range(w, n - w):
+        if highs[i] == highs[i - w:i + w + 1].max():
+            pivots.append(highs[i])
+        if lows[i] == lows[i - w:i + w + 1].min():
+            pivots.append(lows[i])
+    # also respect the visible extremes
+    pivots += [highs.max(), lows.min()]
+    pivots.sort()
+
+    atr = _atr(df)
+    tol = atr * 0.6
+    clusters: list[list[float]] = []
+    for p in pivots:
+        if clusters and p - np.mean(clusters[-1]) <= tol:
+            clusters[-1].append(p)
+        else:
+            clusters.append([p])
+    levels = [(float(np.mean(c)), len(c)) for c in clusters]
+
+    price = float(df["Close"].iloc[-1])
+    gap = atr * 0.15  # ignore a level sitting right on the current price
+
+    def pick(cands, reverse):
+        cands = sorted(cands, key=lambda x: abs(price - x[0]))
+        strong = [c for c in cands if c[1] >= 2]
+        weak = [c for c in cands if c[1] < 2]
+        chosen = (strong + weak)[:max_each]
+        return sorted([c[0] for c in chosen], reverse=reverse)
+
+    supports = pick([l for l in levels if l[0] < price - gap], reverse=True)
+    resistances = pick([l for l in levels if l[0] > price + gap], reverse=False)
+    return supports, resistances
+
+
+# ---------------------------------------------------------------- drawing
+BG = "#131722"
+GRID = "#2a2e39"
+TEXT = "#d1d4dc"
+GREEN = "#26a69a"
+RED = "#ef5350"
+
+_mc = mpf.make_marketcolors(up=GREEN, down=RED, edge="inherit", wick="inherit",
+                            volume={"up": "#26a69a88", "down": "#ef535088"})
+STYLE = mpf.make_mpf_style(
+    base_mpf_style="nightclouds",
+    marketcolors=_mc,
+    facecolor=BG,
+    figcolor=BG,
+    edgecolor=GRID,
+    gridcolor=GRID,
+    gridstyle=":",
+    rc={"axes.labelcolor": TEXT, "xtick.color": TEXT, "ytick.color": TEXT,
+        "font.size": 10, "axes.titlecolor": TEXT},
+)
+
+
+def _fmt(x: float) -> str:
+    return f"{x:,.2f}" if x < 10000 else f"{x:,.0f}"
+
+
+def make_chart(raw_symbol: str, tf: str = "1d", view: str = "mobile"):
+    """Returns (png_bytes, caption_html, normalized_symbol)."""
+    symbol = normalize_symbol(raw_symbol)
+    tf = TF_ALIASES.get(tf.lower(), tf) if tf else "1d"
+    if tf not in TIMEFRAMES:
+        tf = "1d"
+    view = "desktop" if view == "desktop" else "mobile"
+
+    full = fetch(symbol, tf)
+    return render(full, symbol, tf, view)
+
+
+def render(full: pd.DataFrame, symbol: str, tf: str, view: str):
+    cfg = TIMEFRAMES[tf]
+    nbars = cfg["bars"][0 if view == "mobile" else 1]
+
+    # EMAs on full history so they are correct at the left edge
+    full = full.copy()
+    full["EMA20"] = full["Close"].ewm(span=20, adjust=False).mean()
+    full["EMA50"] = full["Close"].ewm(span=50, adjust=False).mean()
+    df = full.tail(nbars)
+
+    supports, resistances = find_levels(df)
+    last = float(df["Close"].iloc[-1])
+
+    # % change vs previous session close
+    prev_close = None
+    if tf in INTRADAY:
+        dates = full.index.date
+        older = full[dates < dates[-1]]
+        if not older.empty:
+            prev_close = float(older["Close"].iloc[-1])
+    elif len(full) > 1:
+        prev_close = float(full["Close"].iloc[-2])
+
+    has_vol = float(df["Volume"].sum()) > 0
+    adds = [
+        mpf.make_addplot(df["EMA20"], color="#f6c343", width=1.0),
+        mpf.make_addplot(df["EMA50"], color="#4a90e2", width=1.0),
+    ]
+
+    levels = supports + resistances
+    colors = [GREEN] * len(supports) + [RED] * len(resistances)
+
+    if view == "mobile":
+        figsize, dpi, ratios = (7, 10), 150, (5, 1)
+    else:
+        figsize, dpi, ratios = (15, 7.5), 130, (4, 1)
+
+    name = display_name(symbol)
+    kwargs = dict(
+        type="candle",
+        style=STYLE,
+        addplot=adds,
+        volume=has_vol,
+        figsize=figsize,
+        datetime_format="%d %b %H:%M" if tf in INTRADAY else "%d %b %y",
+        xrotation=0 if view == "desktop" else 30,
+        title=f"\n{name}  ·  {tf.upper()}",
+        ylabel="",
+        tight_layout=True,
+        returnfig=True,
+        scale_padding={"left": 0.3, "right": 1.2, "top": 0.6, "bottom": 0.6},
+    )
+    if has_vol:
+        kwargs["panel_ratios"] = ratios
+        kwargs["ylabel_lower"] = ""
+    if levels:
+        kwargs["hlines"] = dict(hlines=levels, colors=colors,
+                                linestyle="--", linewidths=1.1, alpha=0.9)
+
+    fig, axes = mpf.plot(df, **kwargs)
+    ax = axes[0]
+
+    # price tags on the right edge for every S/R line + last price
+    trans = mtransforms.blended_transform_factory(ax.transAxes, ax.transData)
+    for lvl, col, tag in ([(s, GREEN, "S") for s in supports]
+                          + [(r, RED, "R") for r in resistances]):
+        ax.text(1.005, lvl, f" {tag} {_fmt(lvl)} ", transform=trans, color="white",
+                fontsize=8 if view == "mobile" else 9, va="center", ha="left",
+                bbox=dict(boxstyle="round,pad=0.2", fc=col, ec="none"), clip_on=False)
+    up = prev_close is None or last >= prev_close
+    ax.axhline(last, color=GREEN if up else RED, lw=0.6, ls=":")
+    ax.text(1.005, last, f" {_fmt(last)} ", transform=trans, color="black",
+            fontsize=8 if view == "mobile" else 9, va="center", ha="left",
+            bbox=dict(boxstyle="round,pad=0.2", fc="#ffffff", ec="none"), clip_on=False)
+
+    # legend
+    ax.text(0.01, 0.98, "EMA20", transform=ax.transAxes, color="#f6c343",
+            fontsize=8, va="top")
+    ax.text(0.09 if view == "desktop" else 0.15, 0.98, "EMA50",
+            transform=ax.transAxes, color="#4a90e2", fontsize=8, va="top")
+    fig.text(0.99, 0.005, "Data: Yahoo Finance · may be delayed", color="#787b86",
+             fontsize=7, ha="right", va="bottom")
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=dpi, facecolor=BG, bbox_inches="tight")
+    matplotlib.pyplot.close(fig)
+    buf.seek(0)
+
+    # caption
+    if prev_close:
+        ch = last - prev_close
+        pct = ch / prev_close * 100
+        arrow = "🟢 ▲" if ch >= 0 else "🔴 ▼"
+        change = f"{arrow} {ch:+,.2f} ({pct:+.2f}%)"
+    else:
+        change = ""
+    when = df.index[-1].strftime("%d %b %Y %H:%M" if tf in INTRADAY else "%d %b %Y")
+    caption = (
+        f"<b>{name}</b> · {tf.upper()} · {view.capitalize()}\n"
+        f"LTP <b>₹{_fmt(last)}</b> {change}\n"
+        f"🔴 Resistance: {', '.join(_fmt(r) for r in resistances) or '—'}\n"
+        f"🟢 Support: {', '.join(_fmt(s) for s in supports) or '—'}\n"
+        f"<i>Last candle: {when} IST</i>"
+    )
+    return buf.getvalue(), caption, symbol

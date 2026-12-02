@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: nse-chart-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: BOT_TOKEN
+        sync: false
+      - key: DEFAULT_TF
+        value: 1d
+      - key: DEFAULT_VIEW
+        value: mobile
