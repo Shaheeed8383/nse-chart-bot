@@ -314,3 +314,58 @@ def render(full: pd.DataFrame, symbol: str, tf: str, view: str):
         f"<i>Last candle: {when} IST</i>"
     )
     return buf.getvalue(), caption, symbol
+
+
+# ------------------------------------------------------- text commands
+def levels(raw_symbol: str, tf: str = "1d"):
+    """Returns (display_name, last_price, supports, resistances) for /levels."""
+    symbol = normalize_symbol(raw_symbol)
+    tf = TF_ALIASES.get(tf.lower(), tf) if tf else "1d"
+    if tf not in TIMEFRAMES:
+        tf = "1d"
+    df = fetch(symbol, tf).tail(TIMEFRAMES[tf]["bars"][0])
+    sup, res = find_levels(df)
+    return display_name(symbol), float(df["Close"].iloc[-1]), sup, res
+
+
+def quote(raw_symbol: str) -> dict:
+    """Live-ish price (5m bars) plus today's day stats from daily bars."""
+    symbol = normalize_symbol(raw_symbol)
+    daily = fetch(symbol, "1d")
+    intraday = fetch(symbol, "5m")
+    ltp = float(intraday["Close"].iloc[-1])
+    today = intraday.index[-1].date()
+    d_dates = daily.index.date
+    older = daily[d_dates < today]
+    prev = float(older["Close"].iloc[-1]) if not older.empty else None
+    todays = daily[d_dates == today]
+    row = todays.iloc[-1] if not todays.empty else daily.iloc[-1]
+    return dict(
+        name=display_name(symbol), ltp=ltp, prev=prev,
+        high=float(row["High"]), low=float(row["Low"]),
+        volume=float(row["Volume"]),
+        when=intraday.index[-1].strftime("%d %b %H:%M"),
+    )
+
+
+def watch_check(raw_symbol: str, prev_price):
+    """
+    Returns (last_price, crossed, display_name). crossed is a list of
+    (kind, level, direction) for every support/resistance level the price
+    moved through since prev_price. Raises SymbolNotFound for bad symbols.
+    """
+    symbol = normalize_symbol(raw_symbol)
+    df = fetch(symbol, "15m")
+    last = float(df["Close"].iloc[-1])
+    sup, res = find_levels(df.tail(TIMEFRAMES["15m"]["bars"][0]))
+    crossed = []
+    if prev_price is not None and prev_price != last:
+        lo, hi = sorted((prev_price, last))
+        direction = "up" if last > prev_price else "down"
+        for lvl in res:
+            if lo < lvl <= hi:
+                crossed.append(("resistance", lvl, direction))
+        for lvl in sup:
+            if lo <= lvl < hi:
+                crossed.append(("support", lvl, direction))
+    return last, crossed, display_name(symbol)
