@@ -3,6 +3,7 @@ Chart engine: fetches NSE/BSE data from Yahoo Finance, finds support /
 resistance levels automatically, and renders a candlestick chart PNG.
 """
 import io
+import threading
 import time
 
 import matplotlib
@@ -255,6 +256,13 @@ def _fmt(x: float) -> str:
     return f"{x:,.2f}" if x < 10000 else f"{x:,.0f}"
 
 
+_png_cache: dict = {}   # (symbol, tf, view) -> (time, result); shared by all chats
+PNG_CACHE_SECONDS = 60
+PNG_CACHE_MAX = 200
+# matplotlib is not thread-safe; only one chart is drawn at a time
+_render_lock = threading.Lock()
+
+
 def make_chart(raw_symbol: str, tf: str = "1d", view: str = "mobile"):
     """Returns (png_bytes, caption_html, normalized_symbol)."""
     symbol = normalize_symbol(raw_symbol)
@@ -263,8 +271,19 @@ def make_chart(raw_symbol: str, tf: str = "1d", view: str = "mobile"):
         tf = "1d"
     view = "desktop" if view == "desktop" else "mobile"
 
+    key = (symbol, tf, view)
+    hit = _png_cache.get(key)
+    if hit and time.time() - hit[0] < PNG_CACHE_SECONDS:
+        return hit[1]
+
     full = fetch(symbol, tf)
-    return render(full, symbol, tf, view)
+    with _render_lock:
+        result = render(full, symbol, tf, view)
+    _png_cache[key] = (time.time(), result)
+    if len(_png_cache) > PNG_CACHE_MAX:
+        for old in sorted(_png_cache, key=lambda k: _png_cache[k][0])[:PNG_CACHE_MAX // 4]:
+            _png_cache.pop(old, None)
+    return result
 
 
 def render(full: pd.DataFrame, symbol: str, tf: str, view: str):

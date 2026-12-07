@@ -48,6 +48,7 @@ VIEW_WORDS = {"mobile": "mobile", "mob": "mobile", "phone": "mobile", "m": "mobi
 # In-memory state (resets when the host restarts)
 PREFS: dict[int, dict] = {}                 # chat_id -> {"tf": ..., "view": ...}
 WATCHES: dict[int, dict[str, float]] = {}   # chat_id -> {symbol: last price seen}
+LAST_SEEN: dict[str, float] = {}            # symbol -> last price, shared by all chats
 
 COMMANDS = [
     BotCommand("chart", "Neon chart: /chart RELIANCE 1h desktop"),
@@ -146,7 +147,9 @@ def market_open_now() -> bool:
 
 async def build(symbol: str, tf: str, view: str, fresh: bool = False):
     if fresh:
-        charts._cache.pop((charts.normalize_symbol(symbol), tf), None)
+        sym = charts.normalize_symbol(symbol)
+        charts._cache.pop((sym, tf), None)
+        charts._png_cache.pop((sym, tf, view), None)
     return await asyncio.to_thread(charts.make_chart, symbol, tf, view)
 
 
@@ -387,7 +390,9 @@ async def cmd_watch(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for raw in context.args[:10]:
         try:
             ltp, _, name = await asyncio.to_thread(charts.watch_check, raw, None)
-            items[charts.normalize_symbol(raw)] = ltp
+            sym = charts.normalize_symbol(raw)
+            items[sym] = ltp
+            LAST_SEEN.setdefault(sym, ltp)
             added.append(f"{html.escape(name)} (₹{charts._fmt(ltp)})")
         except Exception:
             failed.append(html.escape(raw.upper()))
@@ -488,26 +493,37 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ---------------------------------------------------------- watch alerts
 async def watch_loop(app: Application):
-    """Every WATCH_INTERVAL seconds, alert when a price crosses a support/resistance level."""
+    """
+    Every WATCH_INTERVAL seconds, alert when a price crosses a support/resistance
+    level. Each stock is fetched once per round, however many chats watch it.
+    """
     while True:
         await asyncio.sleep(WATCH_INTERVAL)
         if not market_open_now():
             continue
-        for chat_id, items in list(WATCHES.items()):
-            for sym, prev in list(items.items()):
-                try:
-                    ltp, crossed, name = await asyncio.to_thread(charts.watch_check, sym, prev)
-                except Exception:
-                    log.exception("watch check failed for %s", sym)
+        symbols = sorted({s for items in WATCHES.values() for s in items})
+        for sym in symbols:
+            try:
+                ltp, crossed, name = await asyncio.to_thread(
+                    charts.watch_check, sym, LAST_SEEN.get(sym))
+            except Exception:
+                log.exception("watch check failed for %s", sym)
+                continue
+            LAST_SEEN[sym] = ltp
+            for chat_id, items in list(WATCHES.items()):
+                if sym not in items:
                     continue
                 items[sym] = ltp
                 for kind, level, direction in crossed:
                     icon = "🔴" if kind == "resistance" else "🟢"
-                    await app.bot.send_message(
-                        chat_id,
-                        f"⚡ <b>{BOT_NAME} ALERT</b>: {html.escape(name)} {direction} through "
-                        f"{kind} {icon} ₹{charts._fmt(level)}\nLTP ₹{charts._fmt(ltp)}",
-                        parse_mode=ParseMode.HTML)
+                    try:
+                        await app.bot.send_message(
+                            chat_id,
+                            f"⚡ <b>{BOT_NAME} ALERT</b>: {html.escape(name)} {direction} through "
+                            f"{kind} {icon} ₹{charts._fmt(level)}\nLTP ₹{charts._fmt(ltp)}",
+                            parse_mode=ParseMode.HTML)
+                    except Exception:
+                        log.exception("alert send failed for chat %s", chat_id)
 
 
 async def post_init(app: Application):
