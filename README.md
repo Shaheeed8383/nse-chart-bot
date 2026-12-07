@@ -24,6 +24,7 @@ Everything is free. Data comes from Yahoo Finance and can be delayed by about 15
 **Timeframes:** 5m · 10m · 15m · 30m · 1h · 1d · 1w
 **Views:** mobile (tall) · desktop (wide)
 **Symbols:** NSE names (`RELIANCE`), BSE codes (`BSE:500325`), indices (`NIFTY`, `BANKNIFTY`, `SENSEX`, `FINNIFTY`, `MIDCPNIFTY`, `NIFTYIT`, `INDIAVIX`).
+Any other listed stock works. If a ticker has no data, the bot searches Yahoo for the listing (for example `TDPOWER` resolves to `TDPOWERSYS.NS`). Use `/find NAME` to see the matches.
 **Groups:** use `/c RELIANCE 1h` or `$RELIANCE`. The bot ignores other group chatter.
 
 Watch checks run every 5 minutes (set with `WATCH_INTERVAL`, in seconds) during NSE market hours, Monday to Friday, 09:15 to 15:30 IST.

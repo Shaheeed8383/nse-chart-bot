@@ -80,12 +80,64 @@ TF_ALIASES = {
     "1w": "1w", "w": "1w", "week": "1w", "weekly": "1w", "1wk": "1w",
 }
 
+# ------------------------------------------------- symbol lookup (any NSE/BSE stock)
+# Short names that Yahoo lists under a longer ticker. Extend freely.
+KNOWN_ALIASES = {
+    "TDPOWER": "TDPOWERSYS.NS",
+}
+ALIAS_CACHE: dict = {}  # symbol -> resolved Yahoo symbol, or None if nothing matched
+
+
+def search_listings(query: str) -> list:
+    """Yahoo search for NSE/BSE listings matching a name or ticker."""
+    try:
+        quotes = yf.Search(query, max_results=10).quotes or []
+    except Exception:
+        return []
+    out = []
+    for q in quotes:
+        sym = q.get("symbol", "")
+        if sym.endswith((".NS", ".BO")):
+            out.append({"symbol": sym,
+                        "name": q.get("shortname") or q.get("longname") or sym,
+                        "type": q.get("quoteType", "")})
+    return out
+
+
+def _find_alt(symbol: str):
+    """Best Yahoo symbol for a ticker that returned no data, or None."""
+    if symbol in ALIAS_CACHE:
+        return ALIAS_CACHE[symbol]
+    alt = None
+    base = symbol.replace(".NS", "").replace(".BO", "")
+    if not symbol.startswith("^") and base:
+        if base in KNOWN_ALIASES:
+            alt = KNOWN_ALIASES[base]
+        else:
+            # accept only listings whose ticker starts with what the user typed
+            hits = [h for h in search_listings(base)
+                    if h["symbol"].split(".")[0].upper().startswith(base)]
+            hits.sort(key=lambda h: (not h["symbol"].endswith(".NS"),))
+            alt = hits[0]["symbol"] if hits else None
+    ALIAS_CACHE[symbol] = alt
+    return alt
+
+
+def find_listings(query: str) -> list:
+    """For /find: matching NSE/BSE listings, NSE first."""
+    hits = search_listings(query.strip())
+    hits.sort(key=lambda h: (not h["symbol"].endswith(".NS"),))
+    return hits[:8]
+
+
 # --------------------------------------------------------------- fetching
 _cache: dict = {}
 CACHE_SECONDS = 60
 
 
-def fetch(symbol: str, tf: str) -> pd.DataFrame:
+def fetch(symbol: str, tf: str, _alias: bool = False) -> pd.DataFrame:
+    if not _alias and ALIAS_CACHE.get(symbol):
+        symbol = ALIAS_CACHE[symbol]
     key = (symbol, tf)
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < CACHE_SECONDS:
@@ -96,6 +148,9 @@ def fetch(symbol: str, tf: str) -> pd.DataFrame:
         period=cfg["period"], interval=cfg["interval"], auto_adjust=False
     )
     if df is None or df.empty:
+        alt = None if _alias else _find_alt(symbol)
+        if alt and alt != symbol:
+            return fetch(alt, tf, _alias=True)
         raise SymbolNotFound(symbol)
     df = df[["Open", "High", "Low", "Close", "Volume"]].dropna()
 

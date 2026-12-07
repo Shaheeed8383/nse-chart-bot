@@ -53,6 +53,7 @@ COMMANDS = [
     BotCommand("chart", "Neon chart: /chart RELIANCE 1h desktop"),
     BotCommand("signal", "Momentum score: /signal TCS 1d"),
     BotCommand("pulse", "Market pulse: NIFTY, BANKNIFTY, SENSEX, VIX"),
+    BotCommand("find", "Find a stock by name: /find tdpower"),
     BotCommand("scan", "Rank symbols by momentum: /scan TCS INFY"),
     BotCommand("risk", "Position size: /risk CAPITAL RISK% ENTRY STOP [TARGET]"),
     BotCommand("quote", "Live price and day stats: /quote TCS"),
@@ -78,6 +79,7 @@ HELP = (
     "/signal SYMBOL [tf] — momentum score 0–100 (BULLISH / NEUTRAL / BEARISH)\n"
     "/pulse — NIFTY, BANKNIFTY, SENSEX and India VIX at a glance\n"
     "/scan SYMBOL… — rank up to 8 symbols by momentum\n"
+    "/find NAME — find a stock by company name or ticker (any NSE/BSE listing)\n"
     "/risk CAPITAL RISK% ENTRY STOP [TARGET] — position size and R:R\n"
     "/quote SYMBOL — LTP, change, day high/low, volume\n"
     "/levels SYMBOL [tf] — support &amp; resistance as text\n"
@@ -299,6 +301,23 @@ async def cmd_scan(update: Update, context: ContextTypes.DEFAULT_TYPE):
         msg += f"\n❌ No data: {html.escape(', '.join(failed))}"
     msg += "\n<i>Momentum model, not a recommendation.</i>"
     await reply(update, msg)
+
+
+async def cmd_find(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        return
+    if not context.args:
+        await reply(update, "Usage: <code>/find tdpower</code> (company name or ticker)")
+        return
+    query = " ".join(context.args)
+    hits = await asyncio.to_thread(charts.find_listings, query)
+    if not hits:
+        await reply(update, f"❌ No NSE/BSE listing found for <b>{html.escape(query)}</b>.")
+        return
+    lines = [f"• <code>{html.escape(h['symbol'].split('.')[0])}</code> — {html.escape(h['name'])} "
+             f"({h['symbol'].split('.')[-1]})" for h in hits]
+    await reply(update, "🔎 <b>Matches</b>\n" + "\n".join(lines)
+                + "\nUse any ticker above with /chart, /quote, /signal or /watch.")
 
 
 async def cmd_quote(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -533,6 +552,7 @@ def main():
     app.add_handler(CommandHandler(["c", "chart"], cmd_chart))
     app.add_handler(CommandHandler("signal", cmd_signal))
     app.add_handler(CommandHandler("pulse", cmd_pulse))
+    app.add_handler(CommandHandler("find", cmd_find))
     app.add_handler(CommandHandler("scan", cmd_scan))
     app.add_handler(CommandHandler("risk", cmd_risk))
     app.add_handler(CommandHandler("quote", cmd_quote))
