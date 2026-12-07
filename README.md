@@ -54,6 +54,7 @@ Watch checks run every 5 minutes (set with `WATCH_INTERVAL`, in seconds) during 
 | `DEFAULT_VIEW` | `mobile` or `desktop` | `mobile` |
 | `ALLOWED_CHAT_IDS` | Comma-separated chat IDs allowed to use the bot. Send `/start` to see yours. | everyone |
 | `WATCH_INTERVAL` | Seconds between watch checks | `300` |
+| `BLOCK_DMS` | `1` ignores private (1-to-1) messages so the bot works only in groups. Set `0` to allow DMs. | `1` |
 
 ## Notes
 

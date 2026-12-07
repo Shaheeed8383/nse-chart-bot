@@ -38,6 +38,8 @@ DEFAULT_VIEW = os.getenv("DEFAULT_VIEW", "mobile")
 WATCH_INTERVAL = int(os.getenv("WATCH_INTERVAL", "300"))  # seconds between watch checks
 # Optional: comma-separated chat IDs allowed to use the bot (blank = everyone)
 ALLOWED = {int(x) for x in os.getenv("ALLOWED_CHAT_IDS", "").replace(" ", "").split(",") if x}
+# Private (1-to-1) messages are ignored unless BLOCK_DMS=0
+BLOCK_DMS = os.getenv("BLOCK_DMS", "1") != "0"
 
 TF_BUTTONS = ["5m", "10m", "15m", "1h", "1d", "1w"]
 VIEW_WORDS = {"mobile": "mobile", "mob": "mobile", "phone": "mobile", "m": "mobile",
@@ -91,7 +93,12 @@ HELP = (
 
 # ---------------------------------------------------------------- helpers
 def allowed(update: Update) -> bool:
-    return not ALLOWED or (update.effective_chat and update.effective_chat.id in ALLOWED)
+    chat = update.effective_chat
+    if not chat:
+        return False
+    if chat.type == "private" and BLOCK_DMS:
+        return False  # bot only works in groups; private messages are ignored
+    return not ALLOWED or chat.id in ALLOWED
 
 
 def chat_prefs(chat_id: int) -> tuple[str, str]:
