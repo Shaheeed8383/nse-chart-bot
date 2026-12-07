@@ -236,6 +236,7 @@ GREEN = "#00ffa3"
 RED = "#ff2e63"
 CYAN = "#00e5ff"      # EMA20
 MAGENTA = "#ff00ff"   # EMA50
+LIME = "#c6ff00"      # EMA9
 
 _mc = mpf.make_marketcolors(up=GREEN, down=RED, edge="inherit", wick="inherit",
                             volume={"up": "#00ffa340", "down": "#ff2e6340"})
@@ -292,6 +293,7 @@ def render(full: pd.DataFrame, symbol: str, tf: str, view: str):
 
     # EMAs on full history so they are correct at the left edge
     full = full.copy()
+    full["EMA9"] = full["Close"].ewm(span=9, adjust=False).mean()
     full["EMA20"] = full["Close"].ewm(span=20, adjust=False).mean()
     full["EMA50"] = full["Close"].ewm(span=50, adjust=False).mean()
     df = full.tail(nbars)
@@ -311,6 +313,7 @@ def render(full: pd.DataFrame, symbol: str, tf: str, view: str):
 
     has_vol = float(df["Volume"].sum()) > 0
     adds = [
+        mpf.make_addplot(df["EMA9"], color=LIME, width=1.0),
         mpf.make_addplot(df["EMA20"], color=CYAN, width=1.0),
         mpf.make_addplot(df["EMA50"], color=MAGENTA, width=1.0),
     ]
@@ -362,9 +365,11 @@ def render(full: pd.DataFrame, symbol: str, tf: str, view: str):
             bbox=dict(boxstyle="round,pad=0.2", fc="#ffffff", ec="none"), clip_on=False)
 
     # legend
-    ax.text(0.01, 0.98, "EMA20", transform=ax.transAxes, color=CYAN,
+    ax.text(0.01, 0.98, "EMA9", transform=ax.transAxes, color=LIME,
             fontsize=8, va="top")
-    ax.text(0.09 if view == "desktop" else 0.15, 0.98, "EMA50",
+    ax.text(0.07 if view == "desktop" else 0.12, 0.98, "EMA20", transform=ax.transAxes,
+            color=CYAN, fontsize=8, va="top")
+    ax.text(0.14 if view == "desktop" else 0.21, 0.98, "EMA50",
             transform=ax.transAxes, color=MAGENTA, fontsize=8, va="top")
     fig.text(0.99, 0.005, "CreepyTekV2 · Data: Yahoo Finance · may be delayed", color="#5c7a99",
              fontsize=7, ha="right", va="bottom")
