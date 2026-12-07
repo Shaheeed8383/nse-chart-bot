@@ -9,6 +9,10 @@ Everything is free. Data comes from Yahoo Finance and can be delayed by about 15
 | Command | What it does | Example |
 |---|---|---|
 | `/chart SYMBOL [tf] [view]` (or just send `SYMBOL`) | Candlestick chart with S/R lines | `/chart TCS 1h desktop` |
+| `/signal SYMBOL [tf]` | Momentum score 0–100 from EMA trend, RSI(14), MACD and price vs EMA20 (BULLISH / NEUTRAL / BEARISH) | `/signal TCS 1d` |
+| `/scan SYMBOL…` | Rank up to 8 symbols by momentum score | `/scan RELIANCE TCS INFY` |
+| `/pulse` | NIFTY, BANKNIFTY, SENSEX and India VIX at a glance | `/pulse` |
+| `/risk CAPITAL RISK% ENTRY STOP [TARGET]` | Position size, loss at stop, reward and R:R (no market data needed) | `/risk 500000 1 2450 2420 2510` |
 | `/quote SYMBOL` | LTP, change vs previous close, day high/low, volume | `/quote RELIANCE` |
 | `/levels SYMBOL [tf]` | Support and resistance as text | `/levels NIFTY 1d` |
 | `/watch SYMBOL…` | Alert when price moves through a support/resistance level (up to 10 symbols) | `/watch RELIANCE TCS` |

@@ -172,14 +172,17 @@ def find_levels(df: pd.DataFrame, max_each: int = 3):
 
 
 # ---------------------------------------------------------------- drawing
-BG = "#131722"
-GRID = "#2a2e39"
-TEXT = "#d1d4dc"
-GREEN = "#26a69a"
-RED = "#ef5350"
+# CreepyTek neon theme
+BG = "#05070d"
+GRID = "#14213d"
+TEXT = "#9fe8ff"
+GREEN = "#00ffa3"
+RED = "#ff2e63"
+CYAN = "#00e5ff"      # EMA20
+MAGENTA = "#ff00ff"   # EMA50
 
 _mc = mpf.make_marketcolors(up=GREEN, down=RED, edge="inherit", wick="inherit",
-                            volume={"up": "#26a69a88", "down": "#ef535088"})
+                            volume={"up": "#00ffa340", "down": "#ff2e6340"})
 STYLE = mpf.make_mpf_style(
     base_mpf_style="nightclouds",
     marketcolors=_mc,
@@ -234,8 +237,8 @@ def render(full: pd.DataFrame, symbol: str, tf: str, view: str):
 
     has_vol = float(df["Volume"].sum()) > 0
     adds = [
-        mpf.make_addplot(df["EMA20"], color="#f6c343", width=1.0),
-        mpf.make_addplot(df["EMA50"], color="#4a90e2", width=1.0),
+        mpf.make_addplot(df["EMA20"], color=CYAN, width=1.0),
+        mpf.make_addplot(df["EMA50"], color=MAGENTA, width=1.0),
     ]
 
     levels = supports + resistances
@@ -285,11 +288,11 @@ def render(full: pd.DataFrame, symbol: str, tf: str, view: str):
             bbox=dict(boxstyle="round,pad=0.2", fc="#ffffff", ec="none"), clip_on=False)
 
     # legend
-    ax.text(0.01, 0.98, "EMA20", transform=ax.transAxes, color="#f6c343",
+    ax.text(0.01, 0.98, "EMA20", transform=ax.transAxes, color=CYAN,
             fontsize=8, va="top")
     ax.text(0.09 if view == "desktop" else 0.15, 0.98, "EMA50",
-            transform=ax.transAxes, color="#4a90e2", fontsize=8, va="top")
-    fig.text(0.99, 0.005, "Data: Yahoo Finance · may be delayed", color="#787b86",
+            transform=ax.transAxes, color=MAGENTA, fontsize=8, va="top")
+    fig.text(0.99, 0.005, "CreepyTekV2 · Data: Yahoo Finance · may be delayed", color="#5c7a99",
              fontsize=7, ha="right", va="bottom")
 
     buf = io.BytesIO()
@@ -307,7 +310,7 @@ def render(full: pd.DataFrame, symbol: str, tf: str, view: str):
         change = ""
     when = df.index[-1].strftime("%d %b %Y %H:%M" if tf in INTRADAY else "%d %b %Y")
     caption = (
-        f"<b>{name}</b> · {tf.upper()} · {view.capitalize()}\n"
+        f"⚡ <b>{name}</b> · {tf.upper()} · {view.capitalize()}\n"
         f"LTP <b>₹{_fmt(last)}</b> {change}\n"
         f"🔴 Resistance: {', '.join(_fmt(r) for r in resistances) or '—'}\n"
         f"🟢 Support: {', '.join(_fmt(s) for s in supports) or '—'}\n"
@@ -369,3 +372,76 @@ def watch_check(raw_symbol: str, prev_price):
             if lo <= lvl < hi:
                 crossed.append(("support", lvl, direction))
     return last, crossed, display_name(symbol)
+
+
+# ------------------------------------------------------ signal & pulse
+def _rsi(close: pd.Series, n: int = 14) -> float:
+    delta = close.diff()
+    gain = delta.clip(lower=0).rolling(n).mean()
+    loss = (-delta.clip(upper=0)).rolling(n).mean()
+    rsi = 100 - 100 / (1 + gain / loss.replace(0, np.nan))
+    v = rsi.iloc[-1]
+    return float(v) if np.isfinite(v) else 50.0
+
+
+def signal(raw_symbol: str, tf: str = "1d") -> dict:
+    """
+    CreepyTek momentum score (0-100) from EMA trend, price vs EMA20,
+    RSI(14) and MACD histogram. Above 65 reads BULLISH, below 35 BEARISH.
+    """
+    symbol = normalize_symbol(raw_symbol)
+    tf = TF_ALIASES.get(tf.lower(), tf) if tf else "1d"
+    if tf not in TIMEFRAMES:
+        tf = "1d"
+    df = fetch(symbol, tf)
+    close = df["Close"]
+    ema20 = close.ewm(span=20, adjust=False).mean()
+    ema50 = close.ewm(span=50, adjust=False).mean()
+    macd = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    hist = macd - macd.ewm(span=9, adjust=False).mean()
+    rsi = _rsi(close)
+    last = float(close.iloc[-1])
+
+    score = 50
+    score += 15 if ema20.iloc[-1] > ema50.iloc[-1] else -15
+    score += 10 if last > ema20.iloc[-1] else -10
+    score += 10 if rsi > 55 else (-10 if rsi < 45 else 0)
+    score += 15 if hist.iloc[-1] > 0 else -15
+    score = int(max(0, min(100, score)))
+    label = "BULLISH" if score >= 65 else "BEARISH" if score <= 35 else "NEUTRAL"
+
+    sup, res = find_levels(df.tail(TIMEFRAMES[tf]["bars"][0]))
+    return dict(
+        name=display_name(symbol), tf=tf, ltp=last, score=score, label=label,
+        rsi=rsi, ema_up=bool(ema20.iloc[-1] > ema50.iloc[-1]),
+        macd_hist=float(hist.iloc[-1]),
+        near_s=max(sup) if sup else None,
+        near_r=min(res) if res else None,
+    )
+
+
+PULSE_SYMBOLS = ["NIFTY", "BANKNIFTY", "SENSEX", "INDIAVIX"]
+
+
+def pulse() -> list:
+    """Quote for each market pulse index. Failed symbols come back as None."""
+    out = []
+    for s in PULSE_SYMBOLS:
+        try:
+            out.append(quote(s))
+        except Exception:
+            out.append(None)
+    return out
+
+
+def scan(raw_symbols: list, tf: str = "1d") -> list:
+    """Signal for each symbol, strongest score first. Bad symbols are skipped."""
+    rows = []
+    for raw in raw_symbols:
+        try:
+            s = signal(raw, tf)
+        except Exception:
+            continue
+        s["raw"] = raw.upper()
+        rows.append(s)
+    return sorted(rows, key=lambda r: r["score"], reverse=True)

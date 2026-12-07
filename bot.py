@@ -48,7 +48,11 @@ PREFS: dict[int, dict] = {}                 # chat_id -> {"tf": ..., "view": ...
 WATCHES: dict[int, dict[str, float]] = {}   # chat_id -> {symbol: last price seen}
 
 COMMANDS = [
-    BotCommand("chart", "Chart: /chart RELIANCE 1h desktop"),
+    BotCommand("chart", "Neon chart: /chart RELIANCE 1h desktop"),
+    BotCommand("signal", "Momentum score: /signal TCS 1d"),
+    BotCommand("pulse", "Market pulse: NIFTY, BANKNIFTY, SENSEX, VIX"),
+    BotCommand("scan", "Rank symbols by momentum: /scan TCS INFY"),
+    BotCommand("risk", "Position size: /risk CAPITAL RISK% ENTRY STOP [TARGET]"),
     BotCommand("quote", "Live price and day stats: /quote TCS"),
     BotCommand("levels", "Support & resistance: /levels NIFTY 1d"),
     BotCommand("watch", "Alert on level breaks: /watch RELIANCE TCS"),
@@ -59,15 +63,20 @@ COMMANDS = [
 ]
 
 HELP = (
-    f"📈 <b>{BOT_NAME}</b> v{VERSION}\n\n"
-    "Send a stock symbol and I'll reply with a chart with auto support &amp; resistance.\n\n"
+    f"⚡ <b>{BOT_NAME}</b> v{VERSION} · neon terminal online\n\n"
+    "Send a stock symbol and I'll reply with a neon chart, auto support &amp; resistance, "
+    "and a momentum read.\n\n"
     "<b>Chart</b>\n"
     "<code>RELIANCE</code> — daily chart\n"
     "<code>TCS 1h</code> — 1-hour chart\n"
     "<code>NIFTY 5m desktop</code> — 5-min, wide view\n"
     "<code>BSE:500325</code> — BSE code\n\n"
     "<b>Commands</b>\n"
-    "/chart SYMBOL [tf] [view] — chart\n"
+    "/chart SYMBOL [tf] [view] — neon chart\n"
+    "/signal SYMBOL [tf] — momentum score 0–100 (BULLISH / NEUTRAL / BEARISH)\n"
+    "/pulse — NIFTY, BANKNIFTY, SENSEX and India VIX at a glance\n"
+    "/scan SYMBOL… — rank up to 8 symbols by momentum\n"
+    "/risk CAPITAL RISK% ENTRY STOP [TARGET] — position size and R:R\n"
     "/quote SYMBOL — LTP, change, day high/low, volume\n"
     "/levels SYMBOL [tf] — support &amp; resistance as text\n"
     "/watch SYMBOL… — alert when price breaks a level\n"
@@ -168,6 +177,121 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_chart(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_chart(update, context, " ".join(context.args))
+
+
+async def cmd_signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        return
+    if not context.args:
+        await reply(update, "Usage: <code>/signal TCS 1d</code>")
+        return
+    raw = context.args[0]
+    tf = charts.TF_ALIASES.get((context.args[1] if len(context.args) > 1 else "1d").lower(), "1d")
+    try:
+        s = await asyncio.to_thread(charts.signal, raw, tf)
+    except charts.SymbolNotFound:
+        await reply(update, f"❌ No data for <b>{html.escape(raw.upper())}</b>.")
+        return
+    except Exception as e:
+        log.exception("signal failed")
+        await reply(update, f"⚠️ Signal unavailable: {html.escape(str(e))[:200]}")
+        return
+    icon = {"BULLISH": "🟢", "BEARISH": "🔴"}.get(s["label"], "🟡")
+    filled = max(0, min(10, s["score"] // 10))
+    bar = "█" * filled + "░" * (10 - filled)
+    near = []
+    if s["near_s"]:
+        near.append(f"Support ₹{charts._fmt(s['near_s'])} ({(s['near_s'] / s['ltp'] - 1) * 100:+.1f}%)")
+    if s["near_r"]:
+        near.append(f"Resistance ₹{charts._fmt(s['near_r'])} ({(s['near_r'] / s['ltp'] - 1) * 100:+.1f}%)")
+    await reply(
+        update,
+        f"⚡ <b>{html.escape(s['name'])}</b> · {s['tf'].upper()}\n"
+        f"SIGNAL {icon} <b>{s['label']}</b> · {s['score']}/100\n"
+        f"<code>{bar}</code>\n"
+        f"LTP ₹{charts._fmt(s['ltp'])} · RSI(14) {s['rsi']:.1f}\n"
+        f"EMA20 {'above' if s['ema_up'] else 'below'} EMA50 · "
+        f"MACD hist {s['macd_hist']:+.2f}\n"
+        + ("\n".join(near) + "\n" if near else "")
+        + "<i>Model score from trend, momentum and levels. Not investment advice.</i>")
+
+
+async def cmd_pulse(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        return
+    results = await asyncio.to_thread(charts.pulse)
+    rows = []
+    for name, q in zip(charts.PULSE_SYMBOLS, results):
+        if q is None:
+            rows.append(f"{name:<10} unavailable")
+            continue
+        if q["prev"]:
+            pct = (q["ltp"] / q["prev"] - 1) * 100
+            arrow = "▲" if pct >= 0 else "▼"
+            rows.append(f"{q['name']:<10} {charts._fmt(q['ltp']):>10}  {arrow} {pct:+.2f}%")
+        else:
+            rows.append(f"{q['name']:<10} {charts._fmt(q['ltp']):>10}")
+    await reply(update, "⚡ <b>CreepyTek Market Pulse</b>\n<pre>" + "\n".join(rows)
+                + "</pre>\n<i>Yahoo Finance, may be delayed</i>")
+
+
+async def cmd_risk(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Position sizing: /risk CAPITAL RISK% ENTRY STOP [TARGET]. Pure math, no market data."""
+    if not allowed(update):
+        return
+    usage = ("Usage: <code>/risk CAPITAL RISK% ENTRY STOP [TARGET]</code>\n"
+             "Example: <code>/risk 500000 1 2450 2420 2510</code>")
+    try:
+        capital, risk_pct, entry, stop = (float(x.replace(",", "")) for x in context.args[:4])
+        target = float(context.args[4].replace(",", "")) if len(context.args) > 4 else None
+    except (ValueError, IndexError):
+        await reply(update, usage)
+        return
+    per_share = abs(entry - stop)
+    if capital <= 0 or not 0 < risk_pct <= 100 or entry <= 0 or per_share == 0:
+        await reply(update, "⚠️ Check the numbers: capital and entry must be above zero, "
+                            "risk between 0 and 100, and the stop must differ from entry.")
+        return
+    risk_amt = capital * risk_pct / 100
+    qty = int(risk_amt // per_share)
+    side = "LONG" if stop < entry else "SHORT"
+    lines = [
+        f"⚡ <b>Position size · {side}</b>",
+        f"Risk budget: ₹{risk_amt:,.0f} ({risk_pct:g}% of ₹{capital:,.0f})",
+        f"Risk per share: ₹{per_share:,.2f}",
+        f"<b>Quantity: {qty:,} shares</b>",
+        f"Position value: ₹{qty * entry:,.0f} ({qty * entry / capital * 100:.1f}% of capital)",
+        f"Loss if stopped out: ₹{qty * per_share:,.0f}",
+    ]
+    if target is not None and (target - entry) * (1 if side == "LONG" else -1) > 0:
+        rr = abs(target - entry) / per_share
+        lines.append(f"Reward at target: ₹{qty * abs(target - entry):,.0f} · R:R 1:{rr:.2f}")
+    elif target is not None:
+        lines.append("⚠️ Target is on the wrong side of entry for this stop.")
+    lines.append("<i>Sizing arithmetic only. Not investment advice.</i>")
+    await reply(update, "\n".join(lines))
+
+
+async def cmd_scan(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not allowed(update):
+        return
+    if not context.args:
+        await reply(update, "Usage: <code>/scan RELIANCE TCS INFY HDFCBANK</code> (up to 8)")
+        return
+    syms = context.args[:8]
+    results = await asyncio.to_thread(charts.scan, syms, "1d")
+    if not results:
+        await reply(update, "❌ None of those symbols returned data.")
+        return
+    rows = [f"{'SYMBOL':<11}{'SCORE':>6}  {'SIGNAL':<8}{'RSI':>5}"]
+    for r in results:
+        rows.append(f"{r['name'][:10]:<11}{r['score']:>5}   {r['label']:<8}{r['rsi']:>5.1f}")
+    failed = [s.upper() for s in syms if s.upper() not in {r['raw'] for r in results}]
+    msg = "⚡ <b>CreepyTek Scan</b> · daily, strongest first\n<pre>" + "\n".join(rows) + "</pre>"
+    if failed:
+        msg += f"\n❌ No data: {html.escape(', '.join(failed))}"
+    msg += "\n<i>Momentum model, not a recommendation.</i>"
+    await reply(update, msg)
 
 
 async def cmd_quote(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -355,7 +479,7 @@ async def watch_loop(app: Application):
                     icon = "🔴" if kind == "resistance" else "🟢"
                     await app.bot.send_message(
                         chat_id,
-                        f"🚨 <b>{BOT_NAME}</b>: {html.escape(name)} {direction} through "
+                        f"⚡ <b>{BOT_NAME} ALERT</b>: {html.escape(name)} {direction} through "
                         f"{kind} {icon} ₹{charts._fmt(level)}\nLTP ₹{charts._fmt(ltp)}",
                         parse_mode=ParseMode.HTML)
 
@@ -400,6 +524,10 @@ def main():
            .post_init(post_init).build())
     app.add_handler(CommandHandler(["start", "help"], cmd_start))
     app.add_handler(CommandHandler(["c", "chart"], cmd_chart))
+    app.add_handler(CommandHandler("signal", cmd_signal))
+    app.add_handler(CommandHandler("pulse", cmd_pulse))
+    app.add_handler(CommandHandler("scan", cmd_scan))
+    app.add_handler(CommandHandler("risk", cmd_risk))
     app.add_handler(CommandHandler("quote", cmd_quote))
     app.add_handler(CommandHandler("levels", cmd_levels))
     app.add_handler(CommandHandler("watch", cmd_watch))
