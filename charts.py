@@ -234,6 +234,8 @@ GRID = "#14213d"
 TEXT = "#9fe8ff"
 GREEN = "#00ffa3"
 RED = "#ff2e63"
+SUPPORT = "#3f9e72"   # muted sea green for support lines
+RESISTANCE = "#c8604f"  # muted clay red for resistance lines
 CYAN = "#00e5ff"      # EMA20
 MAGENTA = "#ff00ff"   # EMA50
 LIME = "#c6ff00"      # EMA9
@@ -319,7 +321,7 @@ def render(full: pd.DataFrame, symbol: str, tf: str, view: str):
     ]
 
     levels = supports + resistances
-    colors = [GREEN] * len(supports) + [RED] * len(resistances)
+    colors = [SUPPORT] * len(supports) + [RESISTANCE] * len(resistances)
 
     if view == "mobile":
         figsize, dpi, ratios = (7, 10), 150, (5, 1)
@@ -346,15 +348,15 @@ def render(full: pd.DataFrame, symbol: str, tf: str, view: str):
         kwargs["ylabel_lower"] = ""
     if levels:
         kwargs["hlines"] = dict(hlines=levels, colors=colors,
-                                linestyle="--", linewidths=1.1, alpha=0.9)
+                                linestyle="--", linewidths=2.2, alpha=1.0)
 
     fig, axes = mpf.plot(df, **kwargs)
     ax = axes[0]
 
     # price tags on the right edge for every S/R line + last price
     trans = mtransforms.blended_transform_factory(ax.transAxes, ax.transData)
-    for lvl, col, tag in ([(s, GREEN, "S") for s in supports]
-                          + [(r, RED, "R") for r in resistances]):
+    for lvl, col, tag in ([(s, SUPPORT, "S") for s in supports]
+                          + [(r, RESISTANCE, "R") for r in resistances]):
         ax.text(1.005, lvl, f" {tag} {_fmt(lvl)} ", transform=trans, color="white",
                 fontsize=8 if view == "mobile" else 9, va="center", ha="left",
                 bbox=dict(boxstyle="round,pad=0.2", fc=col, ec="none"), clip_on=False)
