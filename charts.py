@@ -134,6 +134,30 @@ def find_listings(query: str) -> list:
 # --------------------------------------------------------------- fetching
 _cache: dict = {}
 CACHE_SECONDS = 60
+RATE_LIMIT_RETRIES = 3
+
+
+class RateLimited(Exception):
+    """Yahoo is throttling this server. Try again shortly."""
+
+
+def _history_with_retry(symbol: str, cfg: dict):
+    """Yahoo throttles bursts. Back off and retry a few times before giving up."""
+    delay = 2.0
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        try:
+            return yf.Ticker(symbol).history(
+                period=cfg["period"], interval=cfg["interval"], auto_adjust=False)
+        except Exception as e:
+            msg = str(e).lower()
+            limited = "rate" in msg or "too many" in msg or "429" in msg
+            if not limited:
+                raise
+            if attempt == RATE_LIMIT_RETRIES:
+                raise RateLimited(symbol) from e
+            time.sleep(delay)
+            delay *= 2
+    raise RateLimited(symbol)
 
 
 def fetch(symbol: str, tf: str, _alias: bool = False) -> pd.DataFrame:
@@ -145,9 +169,7 @@ def fetch(symbol: str, tf: str, _alias: bool = False) -> pd.DataFrame:
         return hit[1]
 
     cfg = TIMEFRAMES[tf]
-    df = yf.Ticker(symbol).history(
-        period=cfg["period"], interval=cfg["interval"], auto_adjust=False
-    )
+    df = _history_with_retry(symbol, cfg)
     if df is None or df.empty:
         alt = None if _alias else _find_alt(symbol)
         if alt and alt != symbol:

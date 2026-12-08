@@ -171,6 +171,10 @@ async def send_chart(update: Update, context: ContextTypes.DEFAULT_TYPE, text: s
         await reply(update, f"❌ No data for <b>{html.escape(raw.upper())}</b>. Check the NSE symbol "
                             "(e.g. RELIANCE, HDFCBANK, TATAMOTORS).")
         return
+    except charts.RateLimited:
+        await reply(update, "⏳ Market data is busy right now (Yahoo rate limit). "
+                            "Try again in a minute.")
+        return
     except Exception as e:  # network / Yahoo hiccup
         log.exception("chart failed")
         await reply(update, f"⚠️ Couldn't make the chart right now: {html.escape(str(e))[:200]}")
