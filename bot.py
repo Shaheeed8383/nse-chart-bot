@@ -487,6 +487,11 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_media(
             InputMediaPhoto(png, caption=caption, parse_mode=ParseMode.HTML),
             reply_markup=keyboard(sym, tf, view))
+    except charts.RateLimited:
+        await q.message.reply_text("⏳ Market data is busy right now (Yahoo rate limit). "
+                                   "Try the button again in a minute.")
+    except charts.SymbolNotFound:
+        await q.message.reply_text("❌ That chart's data is no longer available.")
     except BadRequest as e:
         if "not modified" not in str(e).lower():
             log.warning("edit failed: %s", e)
